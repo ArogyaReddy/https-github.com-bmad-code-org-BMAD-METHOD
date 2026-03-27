@@ -2,6 +2,7 @@ const path = require('node:path');
 const os = require('node:os');
 const fs = require('fs-extra');
 const { CLIUtils } = require('./cli-utils');
+const { applyDefaultCoreConfig, getDefaultCoreConfig: loadDefaultCoreConfig } = require('./core-config-defaults');
 const { CustomHandler } = require('../installers/lib/custom/handler');
 const { ExternalModuleManager } = require('../installers/lib/modules/external-manager');
 const prompts = require('./prompts');
@@ -47,6 +48,21 @@ class UI {
       }
       confirmedDirectory = expandedDir;
       await prompts.log.info(`Using directory from command-line: ${confirmedDirectory}`);
+    } else if (options.yes) {
+      // Default to current directory when --yes flag is set
+      let cwd;
+      try {
+        cwd = process.cwd();
+      } catch (error) {
+        await prompts.log.error(`Failed to resolve current directory (--yes flag): ${error.message}`);
+        throw new Error(`Unable to determine current directory: ${error.message}`);
+      }
+      const validation = this.validateDirectorySync(cwd);
+      if (validation) {
+        throw new Error(`Invalid current directory: ${validation}`);
+      }
+      confirmedDirectory = cwd;
+      await prompts.log.info(`Using current directory (--yes flag): ${confirmedDirectory}`);
     } else {
       confirmedDirectory = await this.getConfirmedDirectory();
     }
@@ -824,6 +840,14 @@ class UI {
   }
 
   /**
+   * Get default core config values by reading from src/core/module.yaml
+   * @returns {Object} Default core config with user_name, communication_language, document_output_language, output_folder
+   */
+  async getDefaultCoreConfig() {
+    return loadDefaultCoreConfig();
+  }
+
+  /**
    * Collect core configuration
    * @param {string} directory - Installation directory
    * @param {Object} options - Command-line options
@@ -866,27 +890,21 @@ class UI {
         (!options.userName || !options.communicationLanguage || !options.documentOutputLanguage || !options.outputFolder)
       ) {
         await configCollector.collectModuleConfig('core', directory, false, true);
+      } else if (options.yes) {
+        const defaults = await this.getDefaultCoreConfig();
+        const normalizedConfig = applyDefaultCoreConfig(configCollector.collectedConfig.core, defaults);
+        configCollector.collectedConfig.core = normalizedConfig.coreConfig;
+        if (normalizedConfig.appliedDefaults) {
+          await prompts.log.info('Using default configuration (--yes flag)');
+        }
       }
     } else if (options.yes) {
-      // Use all defaults when --yes flag is set
       await configCollector.loadExistingConfig(directory);
       const existingConfig = configCollector.collectedConfig.core || {};
-
-      // If no existing config, use defaults
-      if (Object.keys(existingConfig).length === 0) {
-        let safeUsername;
-        try {
-          safeUsername = os.userInfo().username;
-        } catch {
-          safeUsername = process.env.USER || process.env.USERNAME || 'User';
-        }
-        const defaultUsername = safeUsername.charAt(0).toUpperCase() + safeUsername.slice(1);
-        configCollector.collectedConfig.core = {
-          user_name: defaultUsername,
-          communication_language: 'English',
-          document_output_language: 'English',
-          output_folder: '_bmad-output',
-        };
+      const defaults = await this.getDefaultCoreConfig();
+      const normalizedConfig = applyDefaultCoreConfig(existingConfig, defaults);
+      configCollector.collectedConfig.core = normalizedConfig.coreConfig;
+      if (normalizedConfig.appliedDefaults) {
         await prompts.log.info('Using default configuration (--yes flag)');
       }
     } else {
